@@ -1,5 +1,8 @@
 # Stillroom · 3D Art Gallery
 
+![Stillroom · Project House](assets/project-house-hero.svg)
+
+
 Stillroom turns a collection of up to 50 photographs into a walkable, first-person exhibition. Upload the work, preview how it hangs, and share a link visitors can open in their browser.
 
 **[Create an exhibition](https://stillroom-photo-gallery.benclawbot.chatgpt.site/) · [Walk through the sample](https://stillroom-photo-gallery.benclawbot.chatgpt.site/g/demo)**
