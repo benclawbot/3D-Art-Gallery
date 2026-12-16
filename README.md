@@ -44,10 +44,13 @@ Select a print in the room or choose it from **Photos**. The close-up fits the e
 ## Create and visit
 
 1. Add between 1 and 50 photographs to the creator.
-2. Set an exhibition title, then use the thumbnail arrows to adjust the order.
+2. Set an exhibition title, then use the thumbnail arrows to adjust the order. Filenames are not public captions. Leave each caption blank for a neutral number or type a caption to share. Unreadable files do not consume slots.
 3. Choose **Preview in 3D** to walk through the draft locally.
 4. Sign in with ChatGPT and select **Publish gallery**. The creator restores the draft after sign-in.
 5. Choose **Copy link** in the published gallery. Guests with the link can visit without an account.
+6. To stop sharing, open the published gallery as its creator, choose **Photos → Unpublish gallery** and confirm. The gallery and its image links stop serving new requests; the old link cannot be reused. This does not delete the stored images or recall copies already downloaded or cached.
+
+If the draft cannot be opened or saved, keep the tab open and use **Retry opening** or **Retry saving**. **Continue without saving** leaves the existing local draft untouched; edits in this tab will be lost when you leave.
 
 | Action | Desktop | Phone or tablet |
 | --- | --- | --- |
@@ -90,6 +93,7 @@ Open the Local URL printed by Vinext. Go to `/g/demo` to walk through the sample
 
 ```sh
 npx tsc --noEmit
+node --test tests/gallery.test.mjs
 npm run build
 ```
 

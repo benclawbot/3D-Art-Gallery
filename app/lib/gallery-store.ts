@@ -5,13 +5,23 @@ export const privateHeaders = {
   "x-robots-tag": "noindex, nofollow, noarchive",
 };
 
-export type PhotoMetadata = { width: number; height: number; name: string };
+export type PhotoMetadata = { width: number; height: number; caption?: string };
 export type PublishedGallery = {
   id: string;
   title: string;
   owner: string;
+  revoked?: boolean;
   photos: PhotoMetadata[];
 };
+
+// Legacy "name" values came from users' filenames. Never forward them or
+// arbitrary stored fields to the browser, including for older publications.
+export function publicPhotos(id: string, photos: PhotoMetadata[]) {
+  return photos.map(({ width, height, caption }, index) => ({
+    width, height, name: caption?.trim() || `Photograph ${index + 1}`,
+    url: `/api/gallery/${id}/image/${index}`,
+  }));
+}
 
 export function galleryId(id: string) {
   return /^[a-f0-9]{32}$/.test(id);

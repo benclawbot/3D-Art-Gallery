@@ -2,14 +2,16 @@
 
 /* eslint @next/next/no-html-link-for-pages: "off" -- Use document navigation for the hosted gallery. */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ImagePlus, Link2, LoaderCircle, X } from "lucide-react";
 import ExhibitionView from "./exhibition";
 import GalleryWorld from "./world";
 import { defaultTitle, demoArtworks, type Artwork } from "./lib/exhibition";
 
+import { draftTransaction, draftWriter, importPhotos, type SaveStatus } from "./lib/draft";
+
 const maxPhotos = 50;
-type DraftPhoto = { file: File; name: string; width: number; height: number; key: string };
+type DraftPhoto = { file: File; caption?: string; width: number; height: number; key: string };
 type Photo = DraftPhoto & Artwork;
 type Draft = { photos: DraftPhoto[]; title: string };
 type Attempt = { id: string; photos: Photo[]; title: string; uploaded: Set<number> };
@@ -25,6 +27,13 @@ export default function Home() {
   const [error, setError] = useState("");
   const [signedIn, setSignedIn] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
+  const [readFailed, setReadFailed] = useState(false);
+  const [memoryOnly, setMemoryOnly] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  const writer = useMemo(() => draftWriter<Draft>(async (draft) => {
+    await draftTransaction("readwrite", (store) => store.put(draft, "current"));
+  }, setSaveStatus), []);
   const picker = useRef<HTMLInputElement>(null);
   const attempt = useRef<Attempt | null>(null);
 
@@ -34,28 +43,46 @@ export default function Home() {
       .then((response) => response.json<{ signedIn: boolean }>())
       .then((data) => { if (active) setSignedIn(Boolean(data.signedIn)); })
       .catch(() => {});
-    draftTransaction<Draft | undefined>("readonly", (store) => store.get("current"))
-      .then((draft) => {
-        if (!active || !Array.isArray(draft?.photos)) return;
-        setPhotos(draft.photos.slice(0, maxPhotos).map((photo) => ({ ...photo, url: URL.createObjectURL(photo.file) })));
-        setTitle(draft.title);
-      })
-      .catch(() => {})
-      .finally(() => { if (active) setReady(true); });
     return () => { active = false; };
   }, []);
 
-  async function saveDraft(next: Photo[], nextTitle: string) {
-    const saved: Draft = {
-      photos: next.map(({ file, name, width, height, key }) => ({ file, name, width, height, key })),
+  useEffect(() => {
+    let active = true;
+    draftTransaction<Draft | undefined>("readonly", (store) => store.get("current"))
+      .then((draft) => {
+        if (!active) return;
+        if (draft !== undefined) {
+          if (!Array.isArray(draft.photos) || typeof draft.title !== "string") throw new Error("Unreadable draft");
+          // Never reuse a legacy name: it was the original filename stem.
+          setPhotos(draft.photos.slice(0, maxPhotos).map((photo) => ({
+            ...photo, name: typeof photo.caption === "string" ? photo.caption : "", url: URL.createObjectURL(photo.file),
+          })));
+          setTitle(draft.title);
+          setSaveStatus("saved");
+        }
+        setReady(true);
+      })
+      .catch(() => { if (active) setReadFailed(true); });
+    return () => { active = false; };
+  }, [restoreAttempt]);
+
+  useEffect(() => {
+    const flush = () => { if (document.hidden) void writer.flush().catch(() => {}); };
+    document.addEventListener("visibilitychange", flush);
+    return () => document.removeEventListener("visibilitychange", flush);
+  }, [writer]);
+
+  function saveDraft(next: Photo[], nextTitle: string, delay = 0) {
+    if (memoryOnly) return;
+    writer.queue({
+      photos: next.map(({ file, name, width, height, key }) => ({ file, caption: name, width, height, key })),
       title: nextTitle,
-    };
-    await draftTransaction("readwrite", (store) => store.put(saved, "current"));
+    }, delay);
   }
 
-  function updatePhotos(next: Photo[]) {
+  function updatePhotos(next: Photo[], delay = 0) {
     setPhotos(next);
-    void saveDraft(next, title).catch(() => {});
+    saveDraft(next, title, delay);
   }
 
   async function choosePhotos(files: FileList | null) {
@@ -66,20 +93,16 @@ export default function Home() {
     if (!incoming.length) return;
     setError("");
     setPreparing(true);
-    let skipped = Math.max(0, incoming.length - available);
-    const accepted: Photo[] = [];
-    for (const [i, file] of incoming.slice(0, available).entries()) {
-      setProgress(`Preparing photograph ${i + 1} of ${Math.min(available, incoming.length)}`);
-      try {
-        if (!file.type.startsWith("image/") || file.type === "image/svg+xml") throw new Error("Unsupported photograph");
-        const photo = await prepare(file);
-        accepted.push({ ...photo, url: URL.createObjectURL(photo.file) });
-      } catch {
-        skipped++;
-      }
-    }
-    updatePhotos([...photos, ...accepted]);
-    if (skipped) setError(`${skipped} ${skipped === 1 ? "file was" : "files were"} skipped. Choose readable JPG, PNG, WebP or AVIF images, up to 50 total.`);
+    const { accepted, invalid, overflow } = await importPhotos(incoming, available, async (file, i) => {
+      setProgress(`Preparing file ${i + 1} of ${incoming.length}`);
+      const photo = await prepare(file);
+      return { ...photo, name: "", url: URL.createObjectURL(photo.file) };
+    });
+    if (accepted.length) updatePhotos([...photos, ...accepted]);
+    setError([
+      invalid ? `${invalid} unreadable or unsupported file${invalid === 1 ? "" : "s"}.` : "",
+      overflow ? `${overflow} more not imported: the 50-photo limit was reached.` : "",
+    ].filter(Boolean).join(" "));
     setPreparing(false);
     setProgress("");
     if (picker.current) picker.current.value = "";
@@ -101,7 +124,9 @@ export default function Home() {
     setBusy(true);
     setError("");
     try {
-      await saveDraft(photos, title);
+      if (memoryOnly) throw new Error("Draft storage unavailable");
+      saveDraft(photos, title);
+      await writer.flush();
       window.location.assign("/signin-with-chatgpt?return_to=%2F");
     } catch {
       setError("This browser couldn't save your draft for sign-in. Sign in first, then select your photographs again.");
@@ -135,11 +160,14 @@ export default function Home() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           title: title.trim() || defaultTitle,
-          photos: photos.map(({ name, width, height }) => ({ name, width, height })),
+          photos: photos.map(({ name, width, height }) => ({ caption: name.trim() || undefined, width, height })),
         }),
       });
       if (!response.ok) throw new Error(await responseError(response, "Publishing is temporarily unavailable."));
-      await draftTransaction("readwrite", (store) => store.delete("current")).catch(() => {});
+      if (!memoryOnly) {
+        await writer.flush().catch(() => {});
+        await draftTransaction("readwrite", (store) => store.delete("current")).catch(() => {});
+      }
       window.location.assign(`/g/${id}`);
     } catch (cause) {
       setError(cause instanceof Error ? `${cause.message} You can try publishing again.` : "Publishing failed. Try again.");
@@ -174,6 +202,21 @@ export default function Home() {
           <h2>Choose your photographs</h2>
           <span>{photos.length} / {maxPhotos}</span>
         </div>
+        {readFailed && <p className="draft-status error-line" role="alert">
+          Could not open the saved draft. Close other Stillroom tabs and try again.
+          <button type="button" onClick={() => { setReadFailed(false); setRestoreAttempt((n) => n + 1); }}>Retry opening</button>
+          <button type="button" onClick={() => { setMemoryOnly(true); setReadFailed(false); setReady(true); }}>Continue without saving</button>
+        </p>}
+        {memoryOnly && <p className="draft-status error-line" role="alert">
+          This draft is only in this tab. Leaving will lose your edits.
+          {!signedIn && <a href="/signin-with-chatgpt?return_to=%2F">Sign in before choosing files</a>}
+        </p>}
+        {!memoryOnly && saveStatus !== "idle" && <p className={`draft-status${saveStatus === "failed" ? " error-line" : ""}`}
+          role={saveStatus === "failed" ? "alert" : "status"}>
+          {saveStatus === "failed" ? <>Draft not saved. Keep this tab open and check available storage.
+            <button type="button" disabled={working} onClick={() => saveDraft(photos, title)}>Retry saving</button></>
+            : saveStatus === "pending" ? "Saving on this device…" : "Draft saved on this device."}
+        </p>}
         <div className={`dropzone${dragging ? " dragging" : ""}`}
           onDragOver={(event) => { event.preventDefault(); if (!working) setDragging(true); }}
           onDragLeave={() => setDragging(false)}
@@ -193,19 +236,27 @@ export default function Home() {
             <input value={title} placeholder={defaultTitle} maxLength={80} disabled={working}
               onChange={(event) => {
                 setTitle(event.target.value);
-                void saveDraft(photos, event.target.value).catch(() => {});
+                saveDraft(photos, event.target.value, 450);
               }} /></label>
-          <p className="order-hint">Photographs hang in the order shown.</p>
+          <p className="order-hint">Photographs hang in the order shown. Only captions you type are shared, never filenames.</p>
           <div className="photo-grid">
             {photos.map((photo, i) => (
-              <article className="photo-item" key={photo.key}>
-                <img src={photo.url} alt={photo.name || `Selected photograph ${i + 1}`} loading="lazy" />
-                <span className="photo-number">{i + 1}</span>
-                <div className="photo-actions">
-                  <button type="button" onClick={() => movePhoto(i, -1)} disabled={!i || working} aria-label={`Move photograph ${i + 1} earlier`}><ArrowLeft size={15} /></button>
-                  <button type="button" onClick={() => movePhoto(i, 1)} disabled={i === photos.length - 1 || working} aria-label={`Move photograph ${i + 1} later`}><ArrowRight size={15} /></button>
-                  <button type="button" onClick={() => removePhoto(i)} disabled={working} aria-label={`Remove photograph ${i + 1}`}><X size={15} /></button>
+              <article className="photo-entry" key={photo.key}>
+                <div className="photo-item">
+                  <img src={photo.url} alt={photo.name || `Selected photograph ${i + 1}`} loading="lazy" />
+                  <span className="photo-number">{i + 1}</span>
+                  <div className="photo-actions">
+                    <button type="button" onClick={() => movePhoto(i, -1)} disabled={!i || working} aria-label={`Move photograph ${i + 1} earlier`}><ArrowLeft size={15} /></button>
+                    <button type="button" onClick={() => movePhoto(i, 1)} disabled={i === photos.length - 1 || working} aria-label={`Move photograph ${i + 1} later`}><ArrowRight size={15} /></button>
+                    <button type="button" onClick={() => removePhoto(i)} disabled={working} aria-label={`Remove photograph ${i + 1}`}><X size={15} /></button>
+                  </div>
                 </div>
+                <input className="caption-field" aria-label={`Public caption for photograph ${i + 1} (optional)`}
+                  value={photo.name} placeholder={`Photograph ${i + 1}`} maxLength={100} disabled={working}
+                  onChange={(event) => {
+                    const name = event.target.value;
+                    updatePhotos(photos.map((item, index) => index === i ? { ...item, name } : item), 450);
+                  }} />
               </article>
             ))}
           </div>
@@ -249,25 +300,10 @@ async function prepare(file: File): Promise<DraftPhoto> {
   }
   let blob = await exportImage(canvas, "image/webp", 0.88);
   if (blob.type !== "image/webp") blob = await exportImage(canvas, "image/jpeg", 0.88);
-  const name = file.name.replace(/\.[^.]+$/, "").slice(0, 100);
-  return { file: new File([blob], file.name, { type: blob.type }), name, width, height, key: crypto.randomUUID() };
+  const filename = blob.type === "image/webp" ? "photograph.webp" : "photograph.jpg";
+  return { file: new File([blob], filename, { type: blob.type }), width, height, key: crypto.randomUUID() };
 }
 
 function exportImage(canvas: HTMLCanvasElement, format: string, quality: number): Promise<Blob> {
   return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Image conversion failed")), format, quality));
-}
-
-function draftTransaction<T>(mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const open = indexedDB.open("stillroom-photographs", 1);
-    open.onupgradeneeded = () => open.result.createObjectStore("draft");
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-      const db = open.result;
-      const transaction = db.transaction("draft", mode);
-      const request = operation(transaction.objectStore("draft"));
-      transaction.oncomplete = () => { db.close(); resolve(request.result); };
-      transaction.onabort = () => { db.close(); reject(transaction.error || request.error); };
-    };
-  });
 }

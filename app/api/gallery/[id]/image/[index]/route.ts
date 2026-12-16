@@ -11,13 +11,13 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   if (!galleryId(id) || index === null || !bucket) return errorResponse("Photograph unavailable.", 404);
   const object = await bucket.get(manifestKey(id));
   if (!object) return errorResponse("Photograph unavailable.", 404);
-  const { owner, photos } = await object.json<PublishedGallery>();
+  const { owner, photos, revoked } = await object.json<PublishedGallery>();
+  if (revoked) return errorResponse("Photograph unavailable.", 404);
   const image = index < photos.length ? await bucket.get(photoKey(owner, id, index)) : null;
   if (!image) return errorResponse("Photograph unavailable.", 404);
   return new Response(image.body, {
     headers: {
       ...privateHeaders,
-      "cache-control": "public, max-age=31536000, immutable",
       "content-type": image.httpMetadata?.contentType || "image/webp",
       "x-content-type-options": "nosniff",
     },

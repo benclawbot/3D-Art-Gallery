@@ -16,7 +16,12 @@ const movement = [
   { label: "Walk right", vector: [1, 0], Icon: ArrowRight },
 ];
 
-export default function ExhibitionView({ gallery, onExit }: { gallery: Exhibition; onExit?: () => void }) {
+export default function ExhibitionView({ gallery, onExit, isOwner, signInUrl }: {
+  gallery: Exhibition; onExit?: () => void; isOwner?: boolean; signInUrl?: string;
+}) {
+  const [retiring, setRetiring] = useState(false);
+  const [retireError, setRetireError] = useState("");
+  const [retired, setRetired] = useState(false);
   const [room, setRoom] = useState(0);
   const [panel, setPanel] = useState<Panel>(null);
   const [selected, setSelected] = useState(0);
@@ -60,6 +65,26 @@ export default function ExhibitionView({ gallery, onExit }: { gallery: Exhibitio
       setCopyStatus("manual");
     }
   }
+  async function unpublish() {
+    if (!isOwner || retiring || !window.confirm("Unpublish this exhibition? This link and its photo links will stop working. Previously saved copies cannot be recalled.")) return;
+    setRetiring(true);
+    setRetireError("");
+    try {
+      const response = await fetch(`/api/gallery/${gallery.id}`, {
+        method: "DELETE", headers: { "x-stillroom-action": "unpublish" },
+      });
+      if (response.status !== 204) {
+        const result = await response.json<{ error?: string }>().catch(() => null);
+        throw new Error(result?.error || "Could not unpublish. Please try again.");
+      }
+      setPanel(null);
+      setRetired(true);
+    } catch (error) {
+      setRetireError(error instanceof Error ? error.message : "Could not unpublish. Please try again.");
+    } finally {
+      setRetiring(false);
+    }
+  }
   function move(vector: number[]) {
     window.dispatchEvent(new CustomEvent("gallery-walk", { detail: vector }));
   }
@@ -67,6 +92,8 @@ export default function ExhibitionView({ gallery, onExit }: { gallery: Exhibitio
     window.dispatchEvent(new CustomEvent("gallery-hold", { detail: vector }));
   }
 
+  if (retired) return <main className="missing-gallery"><h1>Exhibition unpublished</h1>
+    <p>The gallery and photo links are no longer available.</p><a href="/">Return to Stillroom</a></main>;
   return (
     <main className={printRoom ? "gallery-screen print-room" : "gallery-screen"}>
       <GalleryWorld artworks={artworks} onArtwork={inspect} room={room} onRoom={setRoom} minimumRooms={minimumRooms}
@@ -133,6 +160,13 @@ export default function ExhibitionView({ gallery, onExit }: { gallery: Exhibitio
         {panel === "index" && <>
           <h2>The photographs</h2>
           <p>{fallback ? "3D is unavailable in this browser. Every photograph is available here." : "Select a photograph for a closer look."}</p>
+          {isOwner && <div className="owner-action">
+            <button className="secondary-button" type="button" disabled={retiring} onClick={() => void unpublish()}>
+              {retiring ? "Unpublishing…" : "Unpublish gallery"}
+            </button>
+            {retireError && <p role="alert">{retireError}</p>}
+          </div>}
+          {signInUrl && <a className="owner-action" href={signInUrl}>Gallery owner? Sign in to manage</a>}
           <div className="index-list">
             {photos.map((photo, index) => <button type="button" key={index} onClick={() => inspect(index)}>
               <img src={photo.url} alt="" width="54" height="45" loading="lazy" />

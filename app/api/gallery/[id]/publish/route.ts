@@ -7,9 +7,9 @@ export const dynamic = "force-dynamic";
 
 function validPhoto(photo: unknown): photo is PhotoMetadata {
   if (!photo || typeof photo !== "object") return false;
-  const { width, height, name } = photo as PhotoMetadata;
+  const { width, height, caption } = photo as PhotoMetadata;
   return Number.isInteger(width) && width > 0 && width <= 30000
-    && Number.isInteger(height) && height > 0 && height <= 30000 && typeof name === "string";
+    && Number.isInteger(height) && height > 0 && height <= 30000 && (caption === undefined || (typeof caption === "string" && caption.length <= 100));
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -38,12 +38,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const current = await bucket.get(manifestKey(id));
   if (current) {
     const published = await current.json<PublishedGallery>();
+    if (published.revoked) return errorResponse("This link has been retired. Publish a new gallery instead.", 409);
     return published.owner === owner
       ? Response.json({ id }, { headers: privateHeaders })
       : errorResponse("This gallery has already been published.", 409);
   }
-  const photos: PhotoMetadata[] = data.photos.map(({ width, height, name }: PhotoMetadata) => ({
-    width, height, name: name.slice(0, 100),
+  const photos: PhotoMetadata[] = data.photos.map(({ width, height, caption }: PhotoMetadata) => ({
+    width, height, caption: caption?.trim() || undefined,
   }));
   const prefix = photoKey(owner, id, 0).slice(0, -1);
   const { objects } = await bucket.list({ prefix, limit: 51 });
@@ -58,7 +59,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   });
   if (!result) {
     const written = await bucket.get(manifestKey(id));
-    if ((await written?.json<PublishedGallery>())?.owner !== owner) {
+    const publication = await written?.json<PublishedGallery>();
+    if (publication?.owner !== owner || publication.revoked) {
       return errorResponse("This gallery has already been published.", 409);
     }
   }
